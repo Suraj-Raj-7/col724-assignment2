@@ -1,0 +1,92 @@
+# Handoff log
+
+Keep this file current. Update it at the end of every work session, before closing a chat.
+A new chat should be able to continue from this file, notes/CONTRACT.md and the repo alone.
+
+Last updated: 21 Sep 2026
+
+## Project in one paragraph
+
+COL724 Assignment 2. Part A: multithreaded TCP file server in C++17 with an explicit request
+queue and four scheduling policies (fcfs, sjf, rr, drr), a client (put, get, load), per-request
+metrics CSV, and six measured runs. Part B: a load balancer in front of four copies of the
+Part A server, with health checks, two selection algorithms and a kill -9 test.
+Full text: docs/assignment2.pdf. Part A due 30 Sep 2026, Part B due 15 Oct 2026.
+
+## Environment
+
+Windows laptop, WSL2 Ubuntu 26.04, g++ 15.2, GNU make 4.4, git 2.53, python3 3.14 with
+matplotlib and numpy, OpenBSD netcat. Project lives at ~/col724-assignment2 inside WSL.
+GitHub repo (private): Suraj-Raj-7/col724-assignment2, SSH login working for Suraj.
+Siddhesh still has to add his own SSH key and accept the collaborator invite.
+
+## Status
+
+Done:
+- [x] Environment checked, repo created and linked
+- [x] Folder skeleton, Makefile, .gitignore, default config.json
+- [x] Config parser (src/config.cpp), tested on 16 good and bad files in both modes
+- [x] Placeholder server.cpp and client.cpp so that make works
+- [x] notes/CONTRACT.md, notes/HANDOFF.md, notes/STUDY_NOTES.md
+
+Server (Suraj):
+- [ ] S1 flag parsing and validation (A1), file directory check
+- [ ] S2 listener, parser stage with receive timeout, HEALTH, ERR replies (A5, A24, A25)
+- [ ] S3 request queue, fcfs and sjf, GET and PUT transfer (A10, A11)
+- [ ] S4 rr with whole-line rounds, forfeiture, A14 (A12 to A14)
+- [ ] S5 drr with deficit (A15, A16)
+- [ ] S6 metrics, CSV, summary with a14_fired, graceful shutdown (A18 to A23, A26)
+- [ ] S7 --p batching (A8)
+
+Client (Siddhesh):
+- [ ] C1 put and get, flag parsing
+- [ ] C2 load mode: seeding, closed loop, shared counter, client_threads threads (A4)
+
+Scripts (Siddhesh):
+- [ ] W1 workload generator (see CONTRACT section 7)
+- [ ] W2 experiment runner for the six runs
+- [ ] W3 analysis script and plots (A21, A22, A28, A29)
+
+Then: README, report (6 pages max), packaging script, zip.
+
+## Design decisions already made
+
+These are the places where the assignment leaves the choice to us. State them in the README.
+
+- Q is 4096 bytes in all rr and drr runs.
+- Header read timeout is 2 seconds (SO_RCVTIMEO on the accepted socket).
+- For PUT the server sends the first `OK 0` right after the header is parsed and admitted,
+  and the final `OK 0` after the body is on disk.
+- Requests that end in ERR are not written to the CSV.
+- A14 is applied only when the oversized line is the first line of a round. If the oversized
+  line comes up in the middle of a round, that round ends normally (and forfeits what is left),
+  and the line is sent in full at the start of the next round, which counts as one A14 firing.
+- PUT bodies are written to a temporary file named after the request id and renamed over the
+  target when finished. GET keeps its file open across rounds, so a PUT that replaces the file
+  in the middle of a GET does not change what that GET sends.
+- send() and recv() are always looped for short counts. MSG_NOSIGNAL on send, so a closed
+  client does not kill the server with SIGPIPE.
+- Queue: one mutex and one condition variable. A deque for fcfs, rr, drr. A priority queue keyed
+  on (declared bytes, admission sequence) for sjf.
+
+## Build and test
+
+    make            builds ./server and ./client
+    make clean
+    ./server --config config.json     (placeholder for now, only checks the config)
+
+Manual protocol checks are done with nc, for example: printf 'HEALTH\n' | nc 127.0.0.1 9000
+
+## Known issues
+
+None yet.
+
+## Do not submit
+
+notes/, docs/, .git, build/, binaries, store/, scratch files. Package by whitelist (CONTRACT section 9).
+
+## Starting a new chat
+
+Give the new chat: the assignment PDF, notes/CONTRACT.md, this file, and a zip of the repo
+(without .git and build/). Say which milestone it owns. Only one chat edits a given file.
+The style rules in CONTRACT section 8 apply to every chat.

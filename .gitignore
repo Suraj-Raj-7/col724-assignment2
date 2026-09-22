@@ -1,0 +1,9 @@
+build/
+server
+client
+*.o
+store/
+/metrics.csv
+__pycache__/
+.vscode/
+*.swp
