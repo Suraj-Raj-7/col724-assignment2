@@ -30,13 +30,26 @@ Done:
 - [x] notes/CONTRACT.md, notes/HANDOFF.md, notes/STUDY_NOTES.md
 
 Server (Suraj):
-- [ ] S1 flag parsing and validation (A1), file directory check
-- [ ] S2 listener, parser stage with receive timeout, HEALTH, ERR replies (A5, A24, A25)
-- [ ] S3 request queue, fcfs and sjf, GET and PUT transfer (A10, A11)
-- [ ] S4 rr with whole-line rounds, forfeiture, A14 (A12 to A14)
-- [ ] S5 drr with deficit (A15, A16)
-- [ ] S6 metrics, CSV, summary with a14_fired, graceful shutdown (A18 to A23, A26)
-- [ ] S7 --p batching (A8)
+- [x] S1 flag parsing and validation (A1), file directory check
+- [x] S2 listener, parser stage with receive timeout, HEALTH, ERR replies (A5, A24, A25)
+- [x] S3 request queue, fcfs and sjf, GET and PUT transfer (A10, A11)
+- [x] S4 rr with whole-line rounds, forfeiture, A14 (A12 to A14)
+- [x] S5 drr with deficit (A15, A16)
+- [x] S6 metrics, CSV, summary with a14_fired, graceful shutdown (A18 to A23, A26)
+- [x] S7 --p batching (A8)
+
+All seven tested by hand (see notes/STUDY_NOTES.md section 5 for the traces): GET, PUT,
+HEALTH and all four ERR cases over the real wire protocol; fcfs and sjf ordering (sjf
+verified via server-side start_ns timestamps, not client-side timing which is too noisy);
+rr against a file with known line lengths, hand-predicted 4 rounds / 40 forfeited bytes / 1
+A14 firing, server produced exactly that; the same file under drr, same 4 rounds but 0
+forfeited bytes as expected; PUT under rr with a 130-byte body and Q=50, exactly 3 rounds
+(50, 50, 30), 0 forfeiture, byte-exact storage; graceful shutdown via SIGINT produces the
+summary line and a correct CSV every time.
+
+Not yet done on the server side: nothing blocking Part A's core requirements. Still open:
+a closer pass on the README wording for our stated design choices, and running the actual
+six experiments once the client's load mode exists.
 
 Client (Siddhesh):
 - [ ] C1 put and get, flag parsing

@@ -93,3 +93,154 @@ Likely viva questions:
 
 notes/ (this folder), docs/, .git, build/, compiled binaries (server, client), store/,
 scratch CSVs outside results/. The final list is confirmed when the package script is written.
+
+## 3. Request struct and the queue (src/request.h, src/sched_queue.h/.cpp)
+
+What it does: Request holds everything about one admitted request (the socket, the open
+file, how many bytes have moved, the drr deficit, and so on). SchedQueue is the shared,
+thread-safe queue that A5 requires: every worker thread pops from the same queue, and the
+order things come out in is what makes the four policies behave differently.
+
+Needed by: [SPEC] A5 (explicit queue, policy decides drain order), A17 (preemption must not
+lose state, which is why Request carries offset, deficit and leftover bytes instead of the
+worker keeping them in local variables that would vanish on requeue).
+
+Where it comes from:
+- The mutex plus condition variable pattern for a blocking queue is a standard C++
+  concurrency technique. [STD] Any C++ concurrency reference (cppreference's
+  std::condition_variable page, or a course like a first pthreads/std::thread lab) shows
+  this exact shape: lock, wait on a predicate, take the item, unlock.
+- Deciding that fcfs, rr and drr can share one plain FIFO deque, because a preempted request
+  just goes back to the tail same as a new arrival, was our design choice after re-reading
+  A12 and A15 closely. [CHOICE] The alternative (three separate containers) would have been
+  more code for no behavioral difference.
+- sjf needing a second, sorted container (kept sorted on insert with std::upper_bound rather
+  than a heap) was also our choice. [CHOICE] A std::priority_queue would also have worked,
+  we picked an ordered deque because sjf never re-inserts mid-transfer (no preemption, A11),
+  so paying the sort cost once on arrival is simpler than juggling heap semantics for no
+  benefit.
+- [CLAUDE] first full draft, reviewed and then tested against the trace in section 5 below.
+
+Likely viva questions:
+- Why can rr and drr share the same requeue mechanism as fcfs? Because "queue order" and
+  "how long a request runs once popped" are separate concerns; A12/A15 only change the
+  second one.
+- What breaks sjf if you used the same deque as fcfs? Nothing would sort it, it would behave
+  like fcfs.
+- Why deficit is stored per Request and not per file name? Because two different clients
+  could in principle GET the same file as two separate requests, each with its own deficit.
+
+- [ ] can explain
+
+## 4. Networking helpers (src/net.h/.cpp)
+
+What it does: the raw socket plumbing, one listening socket, looped send/recv so short
+writes and short reads never silently drop bytes, a receive-timeout header reader, and the
+small OK/ERR reply helpers.
+
+Needed by: [SPEC] the wire protocol section, A5's requirement that a client which "connects
+and then sends nothing" cannot pin a thread forever, and A6's note that a blocking send() may
+accept fewer bytes than offered.
+
+Where it comes from:
+- socket(), bind(), listen(), accept(), send(), recv(), setsockopt() are all POSIX calls.
+  [MAN] man 2 socket, man 2 bind, man 2 listen, man 2 accept, man 2 send, man 2 recv, man 7
+  socket (for SO_REUSEADDR and SO_RCVTIMEO).
+- Looping over recv()/send() for a fixed byte count is the standard fix for TCP being a
+  byte stream, not a message protocol, one system call is never guaranteed to move
+  everything you asked for. [STD] This shows up in essentially every sockets textbook
+  (Beej's Guide to Network Programming has a `sendall` example that does exactly this).
+- MSG_NOSIGNAL on send() so writing to a socket the client already closed raises an error we
+  can check (send() returning -1) instead of killing the whole process with SIGPIPE. [MAN]
+  man 2 send, the MSG_NOSIGNAL flag. We also call signal(SIGPIPE, SIG_IGN) in main() as a
+  second layer of the same protection.
+- The header timeout using SO_RCVTIMEO, and treating the leftover bytes after the first
+  '\n' as the start of the PUT body, are both explicit requirements from A5 and the
+  Framing rules section. [SPEC]
+- [CHOICE] 2 second header timeout. Stated in notes/HANDOFF.md and will go in the README.
+  Long enough that a normal client is never affected, short enough that a stalled connection
+  does not tie things up for long.
+- [CLAUDE] first draft, then tested by hand (see section 5): malformed requests, a name with
+  a slash, a missing file, a non-numeric byte count, all got the right ERR reason.
+
+Likely viva questions:
+- Why not just recv() once and assume you got the whole header? Because TCP can split it
+  across multiple packets, especially once flags and directory paths make lines longer than
+  one MTU.
+- What happens if the client sends the header one byte at a time, very slowly? Each recv()
+  call has up to 2 seconds to produce more data; if it stalls past that on any single call,
+  read_header_line returns false and we close the connection without a reply, since we
+  never got a complete, parseable request.
+
+- [ ] can explain
+
+## 5. Server: policies, rounds, and how each one was tested (src/server.cpp)
+
+What it does: this is the actual scheduling logic. flag parsing and validation (A1), the
+accept loop and per-connection parsing threads, the worker threads that pop from the queue,
+and the two functions that do the real work: serve_get_round and serve_put_round.
+
+Needed by: [SPEC] almost the whole of section A.3 through A.7 of the assignment.
+
+Where each part comes from:
+- Flag parsing (--sched, --quantum required only for rr/drr and rejected otherwise, --file
+  must exist, and so on) follows A1 exactly, [SPEC], implemented as a small hand-written
+  loop over argv. [CHOICE] We did not use getopt() because the flags take long-form names
+  only (--sched, not -s) and a plain loop reads more clearly for a handful of flags.
+- valid_name() implements A25 literally: reject empty, ".", "..", or anything containing
+  "/". [SPEC]
+- serve_get_round() is where A6, A7, A8, A12, A13, A14, A15, A16 all actually live. The
+  central idea, read one line, ask "does it fit in what's left of this round", and only
+  three things can happen (it fits and we keep going, it's the first line of the round and
+  is bigger than a fresh quantum so rr force-sends it and counts an A14, or it doesn't fit
+  and the round ends normally with the leftover banked as deficit or forfeited), is a direct
+  translation of A12 to A16 into code. [SPEC] for the rules, [CLAUDE] for turning that
+  paragraph of English into the actual branching logic, which we then hand-traced against a
+  constructed file to check it (below).
+- serve_put_round() implements A9 (opaque bytes, no line scanning) and A13's separate PUT
+  rule (exact Q bytes per round, no forfeiture). [SPEC]
+- --p batching (collecting up to p lines into one buffer before a single send_all call) is
+  A8. [SPEC] [CHOICE] we flush the batch early whenever a round is about to end, so a
+  partial batch at a round boundary is still sent as a short group, per A8's own words
+  ("the short group is written as it stands").
+- Deficit round robin itself (give each request an allowance of deficit+quantum, bank what's
+  unused) is a named, well-known scheduling algorithm from networking, not something we
+  invented. [STD] It is normally credited to Shreedhar and Varghese's 1995 paper on
+  efficient fair queueing; the assignment's A15/A16 description matches the textbook
+  algorithm closely, we just applied it to lines of a file instead of network packets.
+
+How we actually checked correctness, not just "it compiled":
+We built a file with known, exact line lengths (20, 20, 20, 80, 15, 15 bytes) and worked out
+by hand what rr with Q=50 should do to it: round 1 sends the first two 20-byte lines (uses
+40 of 50, forfeits 10), round 2 sends the next 20-byte line alone (forfeits 30, because the
+next line is 80 bytes and doesn't fit), round 3 hits that 80-byte line as the first line of
+a fresh round, which is bigger than Q, so A14 fires and it's sent whole, round 4 sends the
+last two 15-byte lines and finishes. Predicted: 4 rounds, 40 forfeited bytes, 1 A14 firing.
+Ran the real server against that file: got exactly 4 rounds, 40 forfeited bytes, 1 A14 firing,
+and all 170 bytes arrived byte-for-byte correct. [CLAUDE assisted, we designed and verified
+the trace] Ran the same file under drr: same 4 rounds (the deficit needs the same number of
+rounds to grow past 80 bytes: 50, then 100, then it can finally send the 80-byte line), but
+0 forfeited bytes throughout, since drr banks instead of discarding. This matches A29's whole
+point, that rr and drr only differ once long lines are involved.
+Also tested: sjf ordering (queued a 3 MB file to keep the one worker busy, then queued a
+tiny and a mid-sized file behind it; the server's own start_ns timestamps in the CSV show
+the smaller file was served first, once both were genuinely waiting), and PUT under rr with
+a 130-byte body and Q=50 (exactly 3 rounds of 50, 50, 30 bytes, zero forfeiture, stored bytes
+matched the uploaded bytes exactly).
+
+Likely viva questions:
+- Why does A14 only check against Q and not against the round's current remaining allowance?
+  Because A14's own wording says "longer than the whole quantum Q", and it only matters for
+  rr where allowance is always exactly Q at the start of a round anyway.
+- Why doesn't drr have an A14-style force-send? A16 says so directly, the deficit is
+  guaranteed to eventually cover any line, since it only grows, so there's no starvation risk
+  that A14 is defending against.
+- What happens to a request's deficit if it finishes on the exact round that would have
+  overflowed? We simply never write anything to req->deficit once serve_get_round returns
+  true (done), and the Request object is deleted right after, so the leftover deficit is
+  irrelevant. This matches A15's "discarded when the request leaves the system."
+- Why is rounds incremented once per queue.pop(), not once per successful send? Because A23
+  defines rounds as "the number of times the request was scheduled", i.e. how many times a
+  worker picked it up, which is exactly once per pop.
+
+- [ ] can explain
