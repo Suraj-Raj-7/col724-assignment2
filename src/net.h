@@ -5,6 +5,11 @@
 #include <string>
 #include <vector>
 
+// Connects to ip:port. Returns the socket fd, or -1 on failure (the
+// caller decides what a failed connection means for it, a client GET
+// treats it differently than a load-mode worker thread would).
+int connect_to(const std::string& ip, int port);
+
 // Creates, binds and listens on ip:port. Sets SO_REUSEADDR (A26, so a
 // restarted server can rebind immediately). Exits the process with an
 // error message on failure, since there is no sensible way to run

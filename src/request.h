@@ -28,6 +28,8 @@ struct Request {
     long long offset = 0;  // bytes moved so far (used for PUT round math)
     long long deficit = 0; // drr only, A15
 
+    std::string final_path; // PUT only: where tmp_path gets renamed to on completion
+
     int rounds = 0;
     long long forfeited_bytes = 0;
 

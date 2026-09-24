@@ -244,3 +244,132 @@ Likely viva questions:
   worker picked it up, which is exactly once per pop.
 
 - [ ] can explain
+
+## 6. Client (src/client.cpp)
+
+What it does: put (upload one local file), get (download one file into the current
+directory), and load (the experiment driver: seed the server, then fire N requests across
+several threads, closed loop).
+
+Needed by: [SPEC] A2, A3, A4.
+
+Where it comes from:
+- Reuses net.h's send_all, recv_exact, read_header_line and the new connect_to. [CHOICE] We
+  put connect_to in the shared net.cpp rather than duplicating socket code in client.cpp,
+  since opening a TCP connection has nothing server-specific about it.
+- base_name() strips everything up to the last '/', because A2 says the client sends only
+  the base name on the wire regardless of where the local file actually lives. [SPEC]
+- do_put reads the whole local file into memory before sending, since PUT's header needs
+  the exact byte count up front (the protocol requires the count before the body). [SPEC]
+  For the file sizes this assignment uses (up to about 150 KB), reading the whole thing into
+  memory is simple and fast enough; a huge-file client would need to stream and compute the
+  size with fseek/ftell first instead, but that is not needed here. [CHOICE]
+- load's shared counter (std::atomic<long long>, each thread does
+  issued.fetch_add(1) < total to grab the next request number) is a standard way to split
+  a fixed amount of work across threads without a lock. [STD] Each thread's own loop is
+  closed loop by construction: do_get/do_put don't return until the full reply (including
+  the final OK/ERR) has arrived, so a thread can only ask for its next request number once
+  its current one is completely finished, exactly what A4 asks for.
+- [CLAUDE] first draft, then tested (below).
+
+A concurrency bug we found and fixed while testing, not something that showed up by luck:
+The very first version of the server named a PUT's temporary file only after the target
+name (name + ".tmp"). Since fopen(path, "wb") truncates the file at the moment it is
+opened, two clients PUTting the same filename at nearly the same time could truncate each
+other's temp file mid-write, corrupting both transfers. We caught this by writing a stress
+test: 6 clients PUT the exact same filename at once, each with a different, easily
+recognizable byte pattern (all 0x01, all 0x02, and so on). Before the fix we did not even
+get that far reliably; after including the request id in the temp file name
+(name + "." + id + ".tmp", one unique file per request, only the final rename ever touches
+the shared name), the same test produced a completely clean result every time, the final
+file was an exact, uncorrupted copy from exactly one of the six writers, with no mixing of
+byte values and no leftover .tmp files. [CLAUDE assisted in the fix, we designed the stress
+test and read the result] Whichever request's rename() happens last simply becomes the
+final content, which is the same "last writer wins" behavior any ordinary filesystem gives
+you for concurrent writes to one name, so nothing about this is hidden or surprising, it is
+just no longer capable of producing garbled bytes.
+
+This also confirms something else we relied on rather than proved earlier: a GET that is
+already reading a file keeps reading its own original version even if a PUT renames a new
+file over that name partway through, since Linux keeps an already-open file descriptor
+pointing at the old inode until it is closed. [MAN] This is standard POSIX open-file-
+description behavior (see man 2 open, man 2 rename), not something we implemented
+ourselves, it is a property of the filesystem that our design (open the file once, at
+admission, and never reopen it mid-transfer) happens to depend on correctly.
+
+How we tested it:
+- A real client against the real server (not the earlier Python stand-in): put a file,
+  get it back, diff matched exactly.
+- get on a nonexistent file: correct ERR reason, and the client process exits with status 1,
+  confirmed with $?.
+- load with 3 workload files and --requests 60 across 8 threads: log showed "seeding 3
+  files", then "issuing 60 requests", then "load done". The server's CSV had exactly 64
+  lines (1 header + 3 seed PUTs + 60 timed requests), and the op column split roughly evenly
+  between GET and PUT as A4 requires.
+- The 6-way concurrent same-name PUT stress test described above.
+
+Likely viva questions:
+- Why does do_put read the whole file into memory instead of streaming it? Simplicity, and
+  the workload files here are small; the tradeoff would only start to matter for files in
+  the tens of megabytes or more.
+- What happens if --requests is given to put or get? Rejected with a usage error, since
+  CONTRACT.md and A3 both say --requests only makes sense for load.
+- Why is the shared counter fetch_add(1) < total instead of a mutex-protected int? Both work,
+  fetch_add is lock-free and slightly simpler to reason about for this one counter, there is
+  no reason to bring in a full mutex for a single integer increment.
+
+- [ ] can explain
+
+## 7. Workload generator (scripts/make_workload.py)
+
+What it does: builds the five files A27 asks for, three plain-text files at roughly 1 KB,
+30 KB and 150 KB with ordinary 60 to 80 byte lines, and two more at the 30 KB and 150 KB
+sizes that also contain occasional 6 to 10 KB lines, spaced every 20 to 40 short lines
+rather than clustered together.
+
+Needed by: [SPEC] A27 states both axes (size, and line length) directly: "size: at minimum
+small, medium and large... line length: among those files, at least one of ordinary short
+lines and at least one containing lines longer than Q."
+
+Where it comes from:
+- The five file names and target sizes are our own layout, agreed in notes/CONTRACT.md
+  section 7 before writing any code, [CHOICE], so that the analysis script (Siddhesh's
+  piece) can rely on fixed names instead of guessing which file is which.
+- Why the long lines are spread through the file with 20 to 40 short lines between them,
+  rather than one giant file of only long lines: [CHOICE], reasoned out from A29 itself.
+  Forfeiture only happens when a line does not fit what's left of a round (A13); if every
+  line in a file is longer than Q, each rr round would send zero full lines and hit the A14
+  escape hatch every single time, so nothing would ever be left over to forfeit, and rr and
+  drr would look identical on that file. Mixing short lines in first means most rounds do
+  manage to send something before the long line breaks the round, which is exactly the
+  situation A13 (ordinary forfeiture) and A14 (the escape hatch) are both written for. We
+  confirmed this reasoning against the real server rather than just arguing it: see the
+  sanity run below.
+- Building lines out of real words (a short fixed list) instead of random bytes was our
+  choice too, [CHOICE], purely so the files are inspectable by a human if something looks
+  wrong, it has no effect on the scheduling logic, which only ever cares about byte counts.
+- [CLAUDE] first draft, then checked against the real server (next paragraph).
+
+How we checked it, not just eyeballed the sizes:
+Ran the actual server with --sched rr --quantum 4096 against this generated workload,
+driven by the actual client's load mode, 200 timed requests. Two things confirmed the
+workload does what A27 intends: first, medium_long.txt and large_long.txt (the two files
+with oversized lines) showed much higher forfeited_bytes totals than the plain short-line
+files of the same size (large_long.txt: 716352 bytes forfeited vs large_short.txt: 17696),
+which is exactly the separation A29 asks the report to discuss. Second, a14_fired was 423
+over the whole run, confirming the escape hatch is actually being exercised many times, not
+just theoretically possible. [CLAUDE assisted in reading these numbers, we chose what to
+check for]
+
+Likely viva questions:
+- Why not just make one file entirely of long lines? Explained above: it would make every rr
+  round hit A14 and never forfeit anything, hiding exactly the effect A29 wants shown.
+- Why is the random seed fixed (SEED = 20260924)? So the same workload files are produced
+  every time the script runs, on either of our machines, which matters since the report's
+  numbers need to describe one specific, reproducible workload, not a different one on
+  every regeneration.
+- What decides where medium ends and large begins in the size-class tables? Our own choice,
+  written down in notes/CONTRACT.md section 7: small under 5 KB, medium 5 to 60 KB, large
+  above 60 KB, chosen so each of the five files falls unambiguously into one class.
+
+- [ ] can explain

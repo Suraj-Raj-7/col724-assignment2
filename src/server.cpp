@@ -272,8 +272,7 @@ bool serve_put_round(Request* req, long long quantum, bool bounded) {
         fflush(req->file);
         fclose(req->file);
         req->file = nullptr;
-        std::string final_path = req->tmp_path.substr(0, req->tmp_path.size() - 4);
-        rename(req->tmp_path.c_str(), final_path.c_str());
+        rename(req->tmp_path.c_str(), req->final_path.c_str());
         send_ok(req->fd, 0);
         return true;
     }
@@ -378,7 +377,19 @@ void handle_put(Server& srv, int fd, const std::string& name, long long bytes,
         close(fd);
         return;
     }
-    std::string tmp_path = srv.path_for(name) + ".tmp";
+
+    long long id = srv.next_id.fetch_add(1);
+    // The temp file name includes the request id, not just the target
+    // name, so two clients PUTting the same filename at the same time
+    // each get their own private temp file instead of both truncating
+    // and writing into one shared file descriptor pair. Whichever
+    // finishes and renames last simply becomes the final content, the
+    // same "last writer wins" outcome a real filesystem would give you
+    // for concurrent writes to one name, rather than interleaved,
+    // corrupted bytes from two unrelated transfers.
+    std::string final_path = srv.path_for(name);
+    std::string tmp_path = final_path + "." + std::to_string(id) + ".tmp";
+
     FILE* f = fopen(tmp_path.c_str(), "wb");
     if (!f) {
         send_err(fd, "cannot open target for writing");
@@ -393,13 +404,14 @@ void handle_put(Server& srv, int fd, const std::string& name, long long bytes,
     }
 
     Request* req = new Request();
-    req->id = srv.next_id.fetch_add(1);
+    req->id = id;
     req->op = Op::PUT;
     req->name = name;
     req->bytes = bytes;
     req->fd = fd;
     req->file = f;
     req->tmp_path = tmp_path;
+    req->final_path = final_path;
     req->leftover = std::move(leftover);
     req->arrival_ns = now_ns();
     srv.queue.push(req);

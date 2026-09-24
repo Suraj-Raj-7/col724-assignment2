@@ -3,7 +3,7 @@
 Keep this file current. Update it at the end of every work session, before closing a chat.
 A new chat should be able to continue from this file, notes/CONTRACT.md and the repo alone.
 
-Last updated: 21 Sep 2026
+Last updated: 24 Sep 2026
 
 ## Project in one paragraph
 
@@ -51,12 +51,27 @@ Not yet done on the server side: nothing blocking Part A's core requirements. St
 a closer pass on the README wording for our stated design choices, and running the actual
 six experiments once the client's load mode exists.
 
-Client (Siddhesh):
-- [ ] C1 put and get, flag parsing
-- [ ] C2 load mode: seeding, closed loop, shared counter, client_threads threads (A4)
+Client (built by Suraj/Claude since Siddhesh had not started yet; Siddhesh should read
+through and take ownership from here for load mode tuning and anything he wants to change):
+- [x] C1 put and get, flag parsing
+- [x] C2 load mode: seeding, closed loop, shared counter, client_threads threads (A4)
 
-Scripts (Siddhesh):
-- [ ] W1 workload generator (see CONTRACT section 7)
+Tested with a real client against a real server (not the earlier Python stand-in): put/get
+round trip, missing-file error with correct exit code, load with 3 files and 60 requests
+producing exactly the right CSV row count and an even GET/PUT split, and a 6-way concurrent
+same-filename PUT stress test.
+
+Bug found and fixed during that stress test: PUT temp files were named only after the
+target filename, so two concurrent PUTs of the same name could truncate each other mid
+transfer. Fixed by including the request id in the temp file name (see
+notes/STUDY_NOTES.md section 6 for the full story). This touched src/request.h (added
+final_path) and src/server.cpp (handle_put, serve_put_round).
+
+Scripts (built by Suraj/Claude for now, Siddhesh should take over W2 and W3):
+- [x] W1 workload generator (see CONTRACT section 7). Checked against the real server: the
+      long-line files show far more forfeited bytes than same-size plain files, and A14
+      fires hundreds of times over a 200-request sanity run, confirming the file layout
+      actually exercises what A29 wants discussed.
 - [ ] W2 experiment runner for the six runs
 - [ ] W3 analysis script and plots (A21, A22, A28, A29)
 

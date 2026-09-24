@@ -4,7 +4,7 @@ LDFLAGS  = -pthread
 BUILD    = build
 
 SERVER_OBJS = $(BUILD)/server.o $(BUILD)/config.o $(BUILD)/net.o $(BUILD)/sched_queue.o $(BUILD)/metrics.o
-CLIENT_OBJS = $(BUILD)/client.o $(BUILD)/config.o
+CLIENT_OBJS = $(BUILD)/client.o $(BUILD)/config.o $(BUILD)/net.o
 
 all: server client
 
