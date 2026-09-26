@@ -373,3 +373,74 @@ Likely viva questions:
   above 60 KB, chosen so each of the five files falls unambiguously into one class.
 
 - [ ] can explain
+
+## 8. Experiment runner (scripts/run_experiments.py) and config_t1.json
+
+What it does: drives the six required runs from A28 automatically instead of us typing
+eight commands by hand per policy. For each run it starts the server with the right
+--sched, --quantum (only for rr/drr), --file and --config, waits until the server is
+actually accepting connections (not just "the process started"), runs
+./client load workload --requests N against it, sends SIGINT, waits for the server to shut
+down cleanly, and saves the CSV and the server's console output under results/.
+
+Needed by: [SPEC] A28's exact run list (fcfs, sjf, rr, drr at the reference config, plus
+fcfs and rr again at server_threads = 1), and A26 (graceful shutdown via SIGINT).
+
+Where it comes from:
+- config_t1.json is config.json with server_threads changed from 4 to 1, everything else
+  identical. [SPEC] A28 names this exact variation ("fcfs and rr once more at
+  server_threads = 1"). Keeping it as a second checked-in file rather than generating it on
+  the fly was our choice, [CHOICE], so both of us and the runner script all point at one
+  fixed, inspectable file instead of a value buried in a script argument.
+- Polling for the port to accept a connection before starting the client, instead of a fixed
+  sleep, is our own choice. [CHOICE] A fixed sleep is what we used in early manual testing
+  and it worked, but it is really just guessing how fast the machine is; a real poll loop
+  removes that guess and would also survive a much slower machine without needing to be
+  retuned. Same idea in reverse after shutdown, polling until the port is free again before
+  starting the next run.
+- Q = 4096 is read from a single constant, matching the value stated in
+  notes/CONTRACT.md section 7, which we chose during the design discussion, [CHOICE], not
+  something A27 hands us, it only says "choose Q in the range 2 to 16 KB... and state the
+  value you used."
+- [CLAUDE] first draft, then run for real (below), not just read over.
+
+How we checked it, with real numbers, not just "the script exits 0":
+Ran all six full-size runs (1000 requests each) in one sitting in our own sandbox, purely
+to validate the pipeline, not as the numbers for the report (A28 requires the six runs to
+happen on one machine, so the real report numbers have to come from Suraj's or Siddhesh's
+own laptop, not from a Claude sandbox). Every run produced exactly 1005 CSV rows (5 seed
+PUTs plus 1000 timed requests), confirming the seeding and the shared-counter loop in load
+mode both behave correctly under sustained load, not just the short manual tests from
+earlier sections. Then, as a sanity check on the numbers themselves rather than just the
+row counts, we computed each run's waiting-time p50 and p99 (nearest rank, matching A22) and
+throughput (matching A20) directly from the CSVs. The results matched scheduling theory
+exactly: sjf_t4 had the lowest p50 (1.4 ms) of any t4 run, since small requests jump the
+queue, but the highest p99 (31.9 ms), a direct, measured instance of the starvation A11
+predicts. rr_t4 and drr_t4 both had far lower p50 and p99 than fcfs_t4 or sjf_t4, since
+chopping large transfers into quantum-sized pieces stops a small request from ever waiting
+behind one huge one in full. rr_t1 kept a similarly low p99 relative to fcfs_t1 even with
+only one worker thread, matching A28's own stated reason for including that pair of runs:
+"rr still preempts with a single worker, which separates scheduling from parallelism."
+[CLAUDE assisted in writing the quick analysis snippet used for this check, we chose what to
+compute and read the results] None of this is the final report data, but it confirms the
+whole chain, workload, server, client, scheduler, CSV, all agree with each other and with
+the theory before either of us spends real time on the actual submission runs.
+
+results/store_<run>/ directories (the server's working copy of uploaded/served files during
+a run) are gitignored, they are not part of any deliverable, only the CSV and the log per
+run matter and those are what deliverable 5 in A.9 asks us to keep.
+
+Likely viva questions:
+- Why SIGINT and not just killing the server process? Because A26 requires a graceful
+  shutdown, the server needs the chance to drain admitted requests, print the summary, and
+  write the CSV, none of which happens on SIGKILL.
+- What would happen if you ran two of these six with different Q values by mistake? The
+  rr-vs-drr and the forfeiture numbers in the report would no longer be comparable to each
+  other, which is exactly why Q lives in one place in the script instead of being typed
+  separately for each run.
+- Why does the script wait for the port to close after shutdown instead of just moving on
+  immediately? SO_REUSEADDR (A26) allows an immediate rebind even if the old socket is
+  still in TIME_WAIT, but the OS still needs a moment to actually release the port after the
+  process exits; polling avoids a rare race where the next run's server fails to bind.
+
+- [ ] can explain

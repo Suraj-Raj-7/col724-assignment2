@@ -3,7 +3,7 @@
 Keep this file current. Update it at the end of every work session, before closing a chat.
 A new chat should be able to continue from this file, notes/CONTRACT.md and the repo alone.
 
-Last updated: 24 Sep 2026
+Last updated: 25 Sep 2026
 
 ## Project in one paragraph
 
@@ -76,6 +76,22 @@ Scripts (built by Suraj/Claude for now, Siddhesh should take over W2 and W3):
 - [ ] W3 analysis script and plots (A21, A22, A28, A29)
 
 Then: README, report (6 pages max), packaging script, zip.
+
+Scripts (built by Suraj/Claude for now, Siddhesh should take over the analysis piece, W3):
+- [x] W1 workload generator (see CONTRACT section 7)
+- [x] W2 experiment runner (scripts/run_experiments.py). Ran all six full-size (1000
+      request) runs end to end in sandbox as a pipeline check (not the real submission
+      numbers, A28 requires one machine, one sitting, on Suraj's or Siddhesh's own laptop).
+      Every run produced exactly 1005 CSV rows, and a quick p50/p99/throughput check on the
+      real numbers matched scheduling theory: sjf lowest p50 but highest p99 of any t4 run
+      (starvation, A11), rr/drr far lower p50 and p99 than fcfs/sjf, rr keeping its fairness
+      advantage even with one worker thread (rr_t1 vs fcfs_t1). Full story in
+      notes/STUDY_NOTES.md section 8.
+- [ ] W3 analysis script and plots (A21, A22, A29): still needed, turns the six CSVs into
+      the actual report tables and figures. Next thing to build.
+
+Config: config_t1.json added (server_threads=1 variant of config.json, used by the fcfs_t1
+and rr_t1 runs per A28).
 
 ## Design decisions already made
 
