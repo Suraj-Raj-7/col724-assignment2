@@ -83,7 +83,54 @@ Likely viva questions:
 
 ## 8. Client and workload (to be filled)
 
-## 9. Analysis script (to be filled)
+## 9. Analysis script (scripts/analyze.py)
+
+What it does: reads the six CSVs from results/, drops the first 5 rows of each (the seeding
+PUTs from load mode, which are not part of the timed experiment), and computes the statistics
+the report requires. Specifically: waiting-time p50 and p99 per run (nearest-rank, as A22
+specifies), throughput (A20: N over max finish minus min arrival), the normalised slowdown
+table broken down by size class (A21, reference-config runs only), and the rr-versus-drr
+comparison (A29: forfeited bytes per size class, a14_fired counts from the .log files, and
+slowdown of the long-line files under each policy). Plots are saved as PNG to plots/.
+
+Needed by: [SPEC] A20 (throughput), A21 (normalised slowdown), A22 (nearest-rank percentiles),
+A29 (rr vs drr comparison).
+
+Where it comes from:
+- Nearest-rank percentile formula (ceil(p/100 * N) - 1) is stated verbatim in A22 [SPEC].
+  Used everywhere in place of numpy's percentile, which uses a different interpolation by
+  default and would produce slightly different results.
+- Size class boundaries (small < 5 KB, medium 5 to 60 KB, large above 60 KB) are from
+  notes/CONTRACT.md section 7. [CHOICE]
+- Slowdown definition (response_ns / bytes) is A21. [SPEC]
+- Long-line files identified by name (medium_long.txt and large_long.txt), matching the
+  names fixed in CONTRACT.md section 7. [CHOICE]
+- Dropping SEED_ROWS=5 rows: CONTRACT.md section 6 says the analysis drops the first F
+  rows by request_id, where F is the number of workload files (5). [SPEC]
+- Forfeited bytes and a14_fired: forfeited_bytes comes from the CSV column of the same name.
+  a14_fired is parsed from the server's .log file (the shutdown summary line). [SPEC]
+- Matplotlib for plots, numpy for array layout in the heatmap. [LIB]
+- [CLAUDE] first full draft, reviewed by Siddhesh.
+
+How we checked it:
+- Ran on the six sandbox CSVs (from STUDY_NOTES section 8). The waiting p50/p99 numbers
+  matched the quick manual check done in that section (sjf_t4 lowest p50, highest p99 of any
+  t4 run). The rr_t4 a14_fired count (1835) matches the log file. Forfeited bytes for drr
+  are 0 in every size class, as expected since drr banks unused allowance. The plots were
+  checked by eye against the printed tables to confirm the bar heights match the numbers.
+
+Likely viva questions:
+- Why drop the first 5 rows instead of filtering by a seed flag? The CSV has no seed flag;
+  the seed PUTs simply have the lowest request_ids, and there are always exactly 5 (one per
+  workload file), so dropping by count is safe and simpler.
+- Why nearest-rank and not numpy percentile? A22 specifies the exact formula. Using a
+  different interpolation would make our reported numbers not reproducible from our own data
+  by someone following the assignment's rules.
+- What is normalised slowdown measuring? How badly a policy penalises a request relative to
+  how much work that request represented. A large file that took 10x longer than a small file
+  might still have a lower slowdown if its byte count was 20x larger.
+
+- [ ] can explain
 
 ## 10. Experiments and report (to be filled)
 
