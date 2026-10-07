@@ -14,7 +14,7 @@ edit this file in the same commit.
 | Client (put, get, load) | src/client.cpp | Siddhesh |
 | Workload generator, experiment runner, analysis, plots | scripts/ | Siddhesh |
 | README and report | README.md, report/ | drafted in parts, one person does the last pass |
-| Load balancer (Part B) | src/lb.cpp | decided after Part A |
+| Load balancer (Part B) | src/lb.cpp | done |
 
 One owner per file. If you need a change in someone else's file, tell them what and why.
 

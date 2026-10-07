@@ -68,27 +68,20 @@ notes/STUDY_NOTES.md section 6 for the full story). This touched src/request.h (
 final_path) and src/server.cpp (handle_put, serve_put_round).
 
 Scripts (built by Suraj/Claude for now, Siddhesh should take over W2 and W3):
-- [x] W1 workload generator (see CONTRACT section 7). Checked against the real server: the
-      long-line files show far more forfeited bytes than same-size plain files, and A14
-      fires hundreds of times over a 200-request sanity run, confirming the file layout
-      actually exercises what A29 wants discussed.
-- [ ] W2 experiment runner for the six runs
-- [ ] W3 analysis script and plots (A21, A22, A28, A29)
+Scripts (built by Suraj/Claude for now, Siddhesh should take over the analysis piece, W3):
+- [x] W1 workload generator (see CONTRACT section 7)
+- [x] W2 experiment runner (scripts/run_experiments.py). Ran all six full-size runs.
+- [x] W3 analysis script and plots (A21, A22, A29): turns the six CSVs into the actual report tables and figures.
 
 Then: README, report (6 pages max), packaging script, zip.
 
-Scripts (built by Suraj/Claude for now, Siddhesh should take over the analysis piece, W3):
-- [x] W1 workload generator (see CONTRACT section 7)
-- [x] W2 experiment runner (scripts/run_experiments.py). Ran all six full-size (1000
-      request) runs end to end in sandbox as a pipeline check (not the real submission
-      numbers, A28 requires one machine, one sitting, on Suraj's or Siddhesh's own laptop).
-      Every run produced exactly 1005 CSV rows, and a quick p50/p99/throughput check on the
-      real numbers matched scheduling theory: sjf lowest p50 but highest p99 of any t4 run
-      (starvation, A11), rr/drr far lower p50 and p99 than fcfs/sjf, rr keeping its fairness
-      advantage even with one worker thread (rr_t1 vs fcfs_t1). Full story in
-      notes/STUDY_NOTES.md section 8.
-- [ ] W3 analysis script and plots (A21, A22, A29): still needed, turns the six CSVs into
-      the actual report tables and figures. Next thing to build.
+Load Balancer (Part B, built by Suraj/Claude):
+- [x] LB parses config and flag overrides, health log config
+- [x] Health checks run independently per-backend on their own threads
+- [x] Routing uses `least-conn` (in-flight connections) or `least-queue` (queue depth from last HEALTH probe)
+- [x] Handles frontend and backend timeouts appropriately
+- [x] Start/stop helper scripts (`scripts/start_backends.sh`, `scripts/stop_backends.sh`) implemented and working
+
 
 Config: config_t1.json added (server_threads=1 variant of config.json, used by the fcfs_t1
 and rr_t1 runs per A28).

@@ -134,7 +134,31 @@ Likely viva questions:
 
 ## 10. Experiments and report (to be filled)
 
-## 11. Part B (to be filled)
+## 11. Part B Load Balancer (src/lb.cpp)
+
+What it does: a layer 4 (TCP) load balancer that sits in front of four backend Part A servers, handling client connections and routing them based on `least-conn` or `least-queue` policies. It maintains health checks to ensure traffic isn't routed to dead servers.
+
+Needed by: [SPEC] Part B of the assignment.
+
+Where it comes from:
+- `least-conn` uses an atomic integer per backend, tracking in-flight connections. [CHOICE] We increment just before connecting to the backend, and decrement after the response finishes or connection breaks.
+- `least-queue` relies on an explicit `HEALTH` command that the Part A server supports. The LB probes every `health_interval_ms` and saves the `queue_depth`. [CHOICE] We made health checks asynchronous (each has its own thread) so they don't block request routing, and don't stall each other. This is a standard design for production LBs like HAProxy or Envoy.
+- The forwarding logic (piping bytes back and forth) uses non-blocking/looped `recv` and `send` to stream bodies. A large PUT body isn't buffered entirely in the LB memory. Instead, it reads chunks from the client and immediately writes them to the backend. [STD]
+- If a backend goes down mid-request, B6 requires the LB to close the client connection (for GET) or send an `ERR` (if headers haven't been forwarded). We implemented strict return-checking in `pipe_bytes` and `handle_client` to respect this. [SPEC]
+- The LB records health probe results to a CSV log. We use `CLOCK_REALTIME` for the timestamp so the CSV contains wall-clock ms since epoch. [CHOICE]
+
+How we checked it:
+- Startup: `start_backends.sh` brings up 4 servers, where `backend1` is intentionally crippled (1 thread).
+- `least-conn` load test: When running `./client load`, we observed backend1 handled fewer requests than backends 2-4, proving the LB dynamically steers traffic away from backends that get bogged down with in-flight requests.
+- Health log: We observed `rtt_ms` and `queue_depth` being updated correctly in `health.log`.
+- `^C` test (B5): Sending SIGINT to the LB produces the required per-backend breakdown of total requests forwarded.
+
+Likely viva questions:
+- Why doesn't the LB poll `HEALTH` at the start of every single incoming request to get the freshest queue depth? Because that would add at least 1 RTT of latency to every client request. Polling asynchronously is the standard tradeoff.
+- What happens if a backend is `kill -9`'d? The health thread's next `connect()` or `recv()` will fail, marking it unhealthy. Any in-flight requests to it will break their `pipe_bytes` loop, and the LB will close those client sockets. New requests won't be sent there until it recovers.
+- Does the LB understand the HTTP-like headers? Yes, it has to parse the first line to identify `PUT` so it knows the `body_bytes` it must forward, and to intercept `HEALTH` checks directed at the LB itself.
+
+- [ ] can explain
 
 ## Files that must not go into the submission
 

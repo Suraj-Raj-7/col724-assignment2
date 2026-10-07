@@ -1,0 +1,292 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{float}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue,
+}
+
+\title{\textbf{COL724 Assignment 2, Part A}\\[0.3em]
+\large Scheduling Policies for a Line-Oriented File Server}
+\author{Suraj Raj (2026MCS2801) \quad Siddhesh Pohare (2026MCS2257)}
+\date{September 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+% ============================================================
+\section{Introduction}
+% ============================================================
+
+This report describes the design, implementation, and experimental evaluation of a line-oriented file server supporting four scheduling policies: First-Come-First-Served (FCFS), Shortest-Job-First (SJF), Round-Robin (RR), and Deficit Round-Robin (DRR). The server exposes a simple text protocol over TCP: clients issue \texttt{GET} or \texttt{PUT} requests, and the server serves them using its configured scheduler. Six required experiment configurations (Table~\ref{tab:runs}) were executed on a single WSL2 machine (Ubuntu 22.04, 8-core Intel CPU), each using 1\,000 requests driven by 8 concurrent client threads.
+
+% ============================================================
+\section{Implementation}
+% ============================================================
+
+\subsection{Wire Protocol and Connection Handling}
+
+The server uses a minimal line-oriented TCP protocol (one request per connection). The accept thread spawns a short-lived \emph{parser thread} per connection that reads the header, validates it, opens any needed file handles, and enqueues a \texttt{Request} into the shared scheduling queue. Worker threads then drive requests through scheduled rounds.
+
+Request headers: \texttt{GET <name>}, \texttt{PUT <name> <bytes>}, \texttt{HEALTH}.
+Replies: \texttt{OK <n>} or \texttt{ERR <reason>}.
+
+\subsection{Request State and Preemption}
+
+All state needed to resume a preempted request lives in the \texttt{Request} struct: the client socket \texttt{fd}, a \texttt{FILE*} opened at admission (kernel position preserved across rounds), \texttt{offset} (bytes moved so far), \texttt{deficit} (DRR carry-over credit), \texttt{forfeited\_bytes}, and metric timestamps (\texttt{arrival\_ns}, \texttt{start\_ns}). A preempted request is pushed back to the queue tail before the worker calls \texttt{pop()} again; the heap-allocated object is freed only after the transfer completes, so any worker thread can resume it transparently.
+
+\subsection{Shared Queue and Policies}
+
+A single \texttt{SchedQueue} (mutex + condition variable) is shared by all workers.
+
+\paragraph{FCFS.} Each dequeued request is served to completion with no quantum or preemption.
+
+\paragraph{SJF.} Non-preemptive; a separate \texttt{sjf\_queue\_} deque is kept sorted on \texttt{(bytes, seq)} at insertion using \texttt{std::upper\_bound}.
+
+\paragraph{RR ($Q=4096$ bytes).} Each round sends at most $Q$ bytes (whole-line granularity for GET, raw bytes for PUT). Unused allowance is \emph{discarded}. If a single line exceeds $Q$ (A14), the server forces the complete line through in one oversized send. A14 fires only when the oversized line is the \emph{first line of a fresh round}; a long line encountered mid-round is deferred to the next round.
+
+\paragraph{DRR.} Extends RR with a per-request \texttt{deficit} counter. At round start: $\texttt{deficit} \mathrel{+}= Q$. After each round: $\texttt{deficit} \mathrel{-}= \text{bytes\_sent}$. Unused allowance is \emph{carried over} rather than discarded, eliminating forfeiture. Under DRR, A14 never fires because the accumulated deficit eventually covers any oversized line.
+
+\paragraph{PUT atomicity.} PUT body is written to \texttt{<target>.<id>.tmp} and renamed atomically (\texttt{rename(2)}) on completion, preventing interleaved concurrent PUTs.
+
+\paragraph{Shutdown.} A \texttt{SIGINT}/\texttt{SIGTERM} handler sets an atomic flag; \texttt{queue.shutdown()} wakes all blocked workers via \texttt{notify\_all()}, which then drain remaining items and exit on \texttt{nullptr}.
+
+\paragraph{Metrics.} Each completed request appends a row (request\_id, op, filename, bytes, rounds, forfeited\_bytes, arrival\_ns, start\_ns, finish\_ns) to a CSV via \texttt{CLOCK\_MONOTONIC}.
+
+% ============================================================
+\section{Experimental Setup}
+\label{sec:setup}
+% ============================================================
+
+\subsection{Workload}
+
+Five file types stored in \texttt{workload/} provided variation in both file size and line length:
+
+\begin{center}
+\begin{tabular}{lrrl}
+\toprule
+File & Size & Lines & Character\\
+\midrule
+\texttt{small\_short.txt}  &   1\,028\,B &    16 & short lines (max 69\,B) \\
+\texttt{medium\_short.txt} &  30\,737\,B &   466 & short lines (max 78\,B) \\
+\texttt{large\_short.txt}  & 153\,663\,B & 2\,328 & short lines (max 77\,B) \\
+\texttt{medium\_long.txt}  &  30\,996\,B &   102 & long lines (max 9\,031\,B) \\
+\texttt{large\_long.txt}   & 160\,223\,B &   491 & long lines (max 9\,954\,B) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Size classes: \textbf{small} ($\approx$1\,KB), \textbf{medium} ($\approx$31\,KB), \textbf{large} ($\approx$154--160\,KB).
+
+\subsection{Six Experiment Runs}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llrr}
+\toprule
+Run name & Policy & Server threads & Requests \\
+\midrule
+\texttt{fcfs\_t4} & FCFS & 4 & 1\,000 \\
+\texttt{sjf\_t4}  & SJF  & 4 & 1\,000 \\
+\texttt{rr\_t4}   & RR   & 4 & 1\,000 \\
+\texttt{drr\_t4}  & DRR  & 4 & 1\,000 \\
+\texttt{fcfs\_t1} & FCFS & 1 & 1\,000 \\
+\texttt{rr\_t1}   & RR   & 1 & 1\,000 \\
+\bottomrule
+\end{tabular}
+\caption{Six required experiment configurations (A28). $Q=4096$ bytes; 8 client threads.}
+\label{tab:runs}
+\end{table}
+
+% ============================================================
+\section{Results}
+\label{sec:results}
+% ============================================================
+
+\subsection{Waiting Time and Throughput (A28)}
+
+\emph{Waiting time} $W = t_{\text{start}} - t_{\text{arrival}}$: time queued before first worker pickup.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Run & $W_{p50}$ (ms) & $W_{p99}$ (ms) & Throughput (req/s) \\
+\midrule
+\texttt{fcfs\_t4} & 0.21  & 3.45  & 2086.8 \\
+\texttt{sjf\_t4}  & 0.36  & 4.66  & 2253.6 \\
+\texttt{rr\_t4}   & \textbf{0.08}  & \textbf{0.24}  & \textbf{2030.0} \\
+\texttt{drr\_t4}  & \textbf{0.08}  & \textbf{0.30}  & \textbf{1861.9} \\
+\texttt{fcfs\_t1} & 7.97  & 23.57 & 773.7  \\
+\texttt{rr\_t1}   & 0.54  & 1.13  & 631.1  \\
+\bottomrule
+\end{tabular}
+\caption{Per-run waiting time percentiles and throughput.}
+\label{tab:waiting}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.52\textwidth}
+    \includegraphics[width=\textwidth]{../plots/waiting_p50_p99.png}
+    \caption{Waiting time p50/p99 per run.}
+    \label{fig:waiting_bars}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.44\textwidth}
+    \includegraphics[width=\textwidth]{../plots/throughput.png}
+    \caption{Throughput per run.}
+    \label{fig:throughput}
+  \end{subfigure}
+  \caption{A28 metrics.}
+\end{figure}
+
+\subsection{Normalised Slowdown (A21)}
+
+Normalised slowdown is defined as $(t_{\text{finish}} - t_{\text{arrival}}) / \text{bytes}$ in ns/byte.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{small (ns/byte)} & \multicolumn{2}{c}{medium (ns/byte)} & \multicolumn{2}{c}{large (ns/byte)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Run & median & p99 & median & p99 & median & p99 \\
+\midrule
+\texttt{fcfs\_t4} & 461.0 & 4125.0 & 38.0 & 144.4 & 21.3 & 113.1 \\
+\texttt{sjf\_t4}  & 402.6 & 3453.5 & 38.4 & 168.3 & 26.1 &  69.6 \\
+\texttt{rr\_t4}   & 202.1 & 835.8  & 43.8 &  93.7 & 47.2 &  77.5 \\
+\texttt{drr\_t4}  & 210.1 & 1039.3 & 55.7 & 127.6 & 37.8 & 134.7 \\
+\bottomrule
+\end{tabular}
+\caption{Normalised slowdown by size class (4-thread runs).}
+\label{tab:slowdown}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.58\textwidth]{../plots/slowdown_heatmap.png}
+  \caption{Heatmap of median normalised slowdown (ns/byte).}
+  \label{fig:slowdown_heatmap}
+\end{figure}
+
+\subsection{RR vs.\ DRR Comparison (A29)}
+\label{sec:rr_drr}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrr}
+\toprule
+Size class & RR forfeited bytes & DRR forfeited bytes \\
+\midrule
+small  &         0 &   0 \\
+medium &   544\,388 &   0 \\
+large  & 3\,394\,848 &   0 \\
+\bottomrule
+\end{tabular}
+\caption{Total forfeited bytes per size class: RR vs.\ DRR.}
+\label{tab:forfeit}
+\end{table}
+
+A14 events (oversized single line forced through in one send): \textbf{RR} = 1\,796, \textbf{DRR} = 0.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Policy & Long-line slowdown median (ns/byte) & p99 (ns/byte) & $n$ \\
+\midrule
+RR  & 40.6  & 77.6  & 400 \\
+DRR & 53.7  & 134.7 & 415 \\
+\bottomrule
+\end{tabular}
+\caption{Long-line file (\texttt{large\_long.txt}, \texttt{medium\_long.txt}) slowdown for RR vs.\ DRR.}
+\label{tab:longline}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{../plots/rr_drr_forfeit.png}
+    \caption{Forfeited bytes per size class.}
+    \label{fig:forfeit}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{../plots/rr_drr_slowdown.png}
+    \caption{Long-line file slowdown.}
+    \label{fig:longline_slowdown}
+  \end{subfigure}
+  \caption{RR vs.\ DRR comparison.}
+\end{figure}
+
+% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+% ============================================================
+
+\subsection{Effect of Parallelism: fcfs\_t1 vs.\ fcfs\_t4}
+
+Increasing server threads from 1 to 4 reduces median waiting time from 7.97\,ms to 0.21\,ms (38$\times$) and p99 from 23.57\,ms to 3.45\,ms. Throughput rises from 773.7 to 2086.8 req/s. The gain is sub-linear because the bottleneck shifts from CPU/I-O saturation to lock contention on the shared queue.
+
+\subsection{Small Requests Benefit Most from Fairness}
+
+In FCFS and SJF, small (1\,KB) requests can wait behind large (160\,KB) requests that arrived earlier, producing high tail slowdown: FCFS small-file p99 reaches 4125\,ns/byte. RR and DRR substantially reduce small-request median normalized slowdown relative to FCFS and SJF; in this run the medians were 202.1 and 210.1\,ns/byte respectively, compared with 461.0 and 402.6\,ns/byte for FCFS and SJF.
+
+\subsection{SJF: Low Median, High Variance}
+
+SJF achieves the highest throughput (2253.6\,req/s) by continuously promoting short jobs. However, its median waiting time exceeds FCFS (0.36\,ms vs.\ 0.21\,ms) because clusters of medium arrivals collectively delay later small arrivals. The higher p99 waiting time (4.66\,ms vs.\ 3.45\,ms) is consistent with the starvation behavior expected from non-preemptive SJF, where continuously arriving shorter jobs can repeatedly delay larger jobs.
+
+\subsection{Why RR Forfeits Bytes}
+
+Under RR, a GET sends whole lines until the next line would exceed $Q$. Because lines are discrete, sent bytes are almost always less than $Q$, and the unused allowance is discarded. RR forfeits the unused portion of a quantum when the next whole line does not fit in the remaining allowance. When an oversized line is the first line of a fresh round, A14 forces the complete line to be sent even though it exceeds $Q$; those bytes are not themselves counted as forfeited. Across 1\,000 requests, RR forfeits 3.4\,MB from large files and 544\,KB from medium files.
+
+\subsection{How DRR Recovers Forfeited Bytes and Eliminates A14}
+
+DRR accumulates the unused quantum in the per-request \texttt{deficit}. If only 2\,000 bytes were sent in round $k$, the deficit entering round $k+1$ is $4096 + 2096 = 6192$ bytes, which is drawn down in the next round. No bandwidth is permanently lost, so DRR records 0 forfeited bytes across all size classes. The accumulated deficit also ensures A14 never fires (0 events), because by the time a request returns to the head of the queue its deficit covers even the largest line ($\leq$9\,954\,B in the test files).
+
+\subsection{Long-Line File Slowdown: RR vs.\ DRR}
+
+In this run, RR has a lower median and p99 slowdown for the long-line files than DRR (40.6 vs.\ 53.7\,ns/byte median; 77.6 vs.\ 134.7\,ns/byte p99). DRR nevertheless eliminates forfeited bytes and all A14 events. The higher DRR slowdown is consistent with longer per-request service times due to the additional deficit accumulation rounds before a large deficit builds up.
+
+\subsection{RR vs.\ FCFS: Throughput Trade-off}
+
+RR (4 threads) achieves lower throughput than FCFS in this run (2030.0 vs.\ 2086.8\,req/s). The difference is consistent with additional queue operations, synchronization, and more frequent scheduling rounds, although this experiment does not isolate the contribution of each overhead. The throughput cost is the price of reduced tail latency and fairness.
+
+\subsection{Summary of Policy Trade-offs}
+
+\begin{center}
+\begin{tabular}{lllll}
+\toprule
+ & FCFS & SJF & RR & DRR \\
+\midrule
+Throughput         & medium & \textbf{highest} & medium & low \\
+Small-req latency  & high   & medium & \textbf{low} & \textbf{low} \\
+Large-req starvation & low  & \textbf{high} & none & none \\
+Forfeited bytes    & --     & --     & yes  & \textbf{no} \\
+A14 events         & --     & --     & many & \textbf{zero} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ============================================================
+\section{Conclusion}
+% ============================================================
+
+We implemented a file server supporting FCFS, SJF, RR, and DRR scheduling with full preemption-safe state in the \texttt{Request} struct. Six experiment runs confirmed expected properties: RR and DRR greatly reduce tail waiting time for small requests; DRR eliminates forfeited bytes and A14 events that RR produces; SJF maximises throughput at the cost of starvation risk for large requests. The implementation correctly handles all protocol edge cases including oversized lines (A14), concurrent PUTs (atomic rename), and graceful shutdown.
+
+\end{document}

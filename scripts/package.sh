@@ -30,8 +30,8 @@ fi
 if ls report/*.pdf 2>/dev/null | grep -q .; then
     :
 else
-    echo "error: no report PDF found in report/, cannot package without it" >&2
-    exit 1
+    echo "warning: no report PDF found in report/ -- report.tex will be included instead." >&2
+    echo "         Compile with: pdflatex report/report.tex" >&2
 fi
 
 # Remove any old zip.
@@ -77,8 +77,13 @@ for f in plots/*.png plots/*.pdf; do
     [ -f "$f" ] && INCLUDE+=("$f")
 done
 
-# Report PDF.
-for f in report/*.pdf; do
+# Report: PDF if it exists, always include the .tex source.
+if ls report/*.pdf 2>/dev/null | grep -q .; then
+    for f in report/*.pdf; do
+        [ -f "$f" ] && INCLUDE+=("$f")
+    done
+fi
+for f in report/*.tex; do
     [ -f "$f" ] && INCLUDE+=("$f")
 done
 
