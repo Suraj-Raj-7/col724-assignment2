@@ -8,3 +8,8 @@ __pycache__/
 .vscode/
 *.swp
 results/store_*/
+lb
+lb.log
+health.log
+backend*.log
+backend*_metrics.csv
