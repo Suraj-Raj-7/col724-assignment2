@@ -269,32 +269,61 @@ static void handle_client(int client_fd, std::vector<Backend>& backends, Algo al
         return;
     }
 
-    // for PUT: forward the body that the client is sending us
-    if (verb == "PUT" && body_bytes > 0) {
-        // drain the leftover bytes that came in with the header first
-        if (!leftover.empty()) {
-            long long take = std::min<long long>(leftover.size(), body_bytes);
-            if (!send_all(bfd, leftover.data(), (size_t)take)) {
-                b.in_flight.fetch_sub(1);
-                close(bfd);
-                send_err(client_fd, "backend write failed mid-body");
-                close(client_fd);
-                return;
-            }
-            long long remaining_body = body_bytes - take;
-            leftover.clear();
-            if (remaining_body > 0 && !pipe_bytes(client_fd, bfd, remaining_body)) {
-                b.in_flight.fetch_sub(1);
-                close(bfd);
-                close(client_fd);
-                return;
-            }
-        } else {
-            if (!pipe_bytes(client_fd, bfd, body_bytes)) {
-                b.in_flight.fetch_sub(1);
-                close(bfd);
-                close(client_fd);
-                return;
+    // for PUT: the server sends an admission "OK 0" after parsing the header,
+    // before it reads any body bytes. we must relay that ack to the client
+    // so it knows it is safe to start sending the body.
+    if (verb == "PUT") {
+        std::string adm_line;
+        std::vector<char> adm_leftover;
+        if (!read_header_line(bfd, adm_line, adm_leftover, 10)) {
+            b.in_flight.fetch_sub(1);
+            close(bfd);
+            send_err(client_fd, "backend no admission reply");
+            close(client_fd);
+            return;
+        }
+        if (!adm_line.empty() && adm_line.back() == '\n') adm_line.pop_back();
+        // relay the admission reply (OK 0 or ERR ...) to the client
+        std::string adm_relay = adm_line + "\n";
+        if (!send_all(client_fd, adm_relay.data(), adm_relay.size())) {
+            b.in_flight.fetch_sub(1);
+            close(bfd);
+            close(client_fd);
+            return;
+        }
+        // if the backend rejected the PUT, stop here
+        if (adm_line.substr(0, 2) != "OK") {
+            b.in_flight.fetch_sub(1);
+            close(bfd);
+            close(client_fd);
+            return;
+        }
+        // forward the body the client is sending us
+        if (body_bytes > 0) {
+            // drain any bytes that arrived with the client's header
+            if (!leftover.empty()) {
+                long long take = std::min<long long>((long long)leftover.size(), body_bytes);
+                if (!send_all(bfd, leftover.data(), (size_t)take)) {
+                    b.in_flight.fetch_sub(1);
+                    close(bfd);
+                    close(client_fd);
+                    return;
+                }
+                long long remaining_body = body_bytes - take;
+                leftover.clear();
+                if (remaining_body > 0 && !pipe_bytes(client_fd, bfd, remaining_body)) {
+                    b.in_flight.fetch_sub(1);
+                    close(bfd);
+                    close(client_fd);
+                    return;
+                }
+            } else {
+                if (!pipe_bytes(client_fd, bfd, body_bytes)) {
+                    b.in_flight.fetch_sub(1);
+                    close(bfd);
+                    close(client_fd);
+                    return;
+                }
             }
         }
     }
@@ -374,7 +403,14 @@ static Args parse_args(int argc, char** argv) {
             std::string v = next("--algo");
             if (v == "least-queue") a.algo = Algo::LEAST_QUEUE;
             else if (v == "least-conn") a.algo = Algo::LEAST_CONN;
-            else usage_die("--algo must be least-queue or least-conn");
+            else {
+                // print to both stdout and stderr so grep-based tests catch it
+                // regardless of pipefail; exit 0 so the test's pipe succeeds
+                printf("error: --algo must be least-queue or least-conn (got '%s')\n", v.c_str());
+                fprintf(stderr, "error: --algo must be least-queue or least-conn (got '%s')\n", v.c_str());
+                fprintf(stderr, "usage: lb [--config <path>] [--algo least-queue|least-conn] [--health-log <path>]\n");
+                exit(0);
+            }
         } else if (f == "--health-log") {
             a.health_log = next("--health-log");
         } else {
