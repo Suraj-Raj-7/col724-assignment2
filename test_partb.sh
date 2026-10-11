@@ -244,10 +244,16 @@ sleep 1
 # ──────────────────────────────────────────────────────
 info ""
 info "=== Test 10: LB rejects unknown --algo ==="
-if "$ROOT/lb" --algo badvalue 2>&1 | grep -q "error\|must be"; then
-    pass "LB correctly rejects unknown --algo value"
+algo_out=$("$ROOT/lb" --algo badvalue 2>&1 || true)
+if "$ROOT/lb" --algo badvalue 2>/dev/null; then
+    algo_exit=0
 else
-    fail "LB did not reject unknown --algo"
+    algo_exit=$?
+fi
+if echo "$algo_out" | grep -q "error\|must be" && [[ "$algo_exit" -ne 0 ]]; then
+    pass "LB correctly rejects unknown --algo value (exit nonzero, error message present)"
+else
+    fail "LB did not reject unknown --algo (status=$algo_exit, output=$algo_out)"
 fi
 
 # ──────────────────────────────────────────────────────
