@@ -33,9 +33,8 @@ echo "starting backends with --sched $SCHED $EXTRA_FLAGS"
 for i in 1 2 3 4; do
     cfg="$ROOT/scripts/backend${i}.json"
     logfile="$ROOT/backend${i}.log"
-    setsid "$ROOT/server" --sched "$SCHED" $EXTRA_FLAGS --file "$FILE_DIR" --config "$cfg" \
+    "$ROOT/server" --sched "$SCHED" $EXTRA_FLAGS --file "$FILE_DIR" --config "$cfg" \
         --metrics-out "$ROOT/backend${i}_metrics.csv" > "$logfile" 2>&1 &
-    disown $!
     echo "  started backend $i (pid $!) on port 900$i, log: backend${i}.log"
 done
 

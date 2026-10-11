@@ -125,7 +125,7 @@ bool do_put(const ServerConfig& sc, const std::string& local_path, bool verbose)
         fprintf(stderr, "PUT %s: %s\n", name.c_str(), r2.reason.c_str());
         return false;
     }
-    if (verbose) printf("PUT %s (%lld bytes) ok\n", name.c_str(), size);
+    if (verbose) printf("PUT %s (%lld bytes) OK\n", name.c_str(), size);
     return true;
 }
 

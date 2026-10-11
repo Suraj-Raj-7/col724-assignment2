@@ -13,3 +13,8 @@ lb.log
 health.log
 backend*.log
 backend*_metrics.csv
+*.tmp
+*_fail.log
+*_lc.log
+*_lq.log
+/*.txt
