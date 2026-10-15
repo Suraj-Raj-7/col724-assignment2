@@ -1,0 +1,10 @@
+--- shutdown report ---
+  backend 0 (127.0.0.1:9001): 1008 requests
+  backend 1 (127.0.0.1:9002): 0 requests
+  backend 2 (127.0.0.1:9003): 0 requests
+  backend 3 (127.0.0.1:9004): 0 requests
+  total: 1008
+  backend 0 (port 9001, threads=1): 1008/1008 = 100.0%
+  backend 1 (port 9002, threads=4): 0/1008 = 0.0%
+  backend 2 (port 9003, threads=4): 0/1008 = 0.0%
+  backend 3 (port 9004, threads=4): 0/1008 = 0.0%

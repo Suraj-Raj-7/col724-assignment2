@@ -192,10 +192,11 @@ with open("$LOG_DIR/health_b14.log") as f:
             ts = int(parts[0])
             idx = int(parts[1])
             status = parts[2]
-            if idx == bnum and status == 'healthy' and ts >= restart_ms:
-                print(f"Probe at ts={ts}: backend {idx} is healthy (lag from restart: {ts-restart_ms}ms)")
-                sys.exit(0)
-        except: pass
+        except Exception:
+            continue
+        if idx == bnum and status == 'healthy' and ts >= restart_ms:
+            print(f"Probe at ts={ts}: backend {idx} is healthy (lag from restart: {ts-restart_ms}ms)")
+            sys.exit(0)
 sys.exit(1)
 PYEOF
     then
@@ -208,9 +209,10 @@ with open('$LOG_DIR/health_b14.log') as f:
         if len(parts)<3: continue
         try:
             ts,idx,status = int(parts[0]),int(parts[1]),parts[2]
-            if idx==bnum and status=='healthy' and ts>=restart_ms:
-                print(ts); break
-        except: pass
+        except Exception:
+            continue
+        if idx==bnum and status=='healthy' and ts>=restart_ms:
+            print(ts); break
 ")
         RECOVERY_LAG_MS=$(( RECOVERY_TS - RESTART_TIME_MS ))
         ok "Backend $KILL_PORT re-entered selection at epoch_ms=$RECOVERY_TS"

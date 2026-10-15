@@ -131,11 +131,17 @@ Any missing field, wrong type, or out-of-range value causes the program to print
 
 **send and recv looping**: both `send()` and `recv()` are always wrapped in a loop that retries until the requested byte count has moved. `MSG_NOSIGNAL` is set on every `send()` so a closed client socket raises EAGAIN rather than delivering SIGPIPE to the process.
 
-**LB Health Checks (Part B)**: Probes are conducted on a separate thread for each backend, ensuring they run independently and do not block the main connection threads. If a backend cannot be reached, the probe thread marks it unhealthy immediately.
+**LB Health Checks (Part B)**: Probes are conducted on a separate thread for each backend, ensuring they run independently without delaying each other (B7). Each probe sends `HEALTH\n` and parses the reply `OK <queue_depth>`. A socket timeout (`SO_RCVTIMEO`) equal to `health_interval_ms` (1000 ms) ensures stalled backends fail fast. Failed probes, timeouts, and connection errors immediately mark the backend unhealthy (B10). Successful probes restore healthy status and record queue depth (B8). Every probe writes a structured row to the health log: `timestamp,backend,status,rtt_ms,queue_depth` (B9).
 
-**LB Least-Queue Algo (Part B)**: The LB relies on the queue depth returned by the most recent health check. It does not poll the backend during an incoming request to save latency, though the value might be slightly stale between intervals.
+**LB Selection Algorithms (Part B)**:
+- `least-queue`: Reads probe-cadence state (queue depth snapshot refreshed once every `health_interval_ms`). Stale between probes, which can cause traffic imbalances during rapid request bursts (B12, B13).
+- `least-conn`: Reads real-time state (in-flight connection count tracked atomically on every client dispatch and completion). Adapts instantly to backend slowdowns and diverts load from saturated backends (B12, B13).
+
+**LB Fault Handling (Part B)**: If a backend fails before the LB has sent any byte of the response to the client, the LB responds with `ERR <reason>`. If failure occurs mid-stream during response transmission, the LB closes the connection immediately so the client detects failure via short read (B6).
 
 ## Reproducing the experiments
+
+### Part A Experiments
 
 Generate the workload files (already present in `workload/`, only needed if you delete them):
 
@@ -158,6 +164,37 @@ python3 scripts/analyze.py
 ```
 
 Reads `results/*.csv` and `results/*.log`, prints tables to stdout, saves plots to `plots/`.
+
+### Part B Experiments & Verification
+
+Run the comprehensive Part B automated test suite (verifies build, startup, health probes, PUT/GET, load test, least-queue, least-conn, fault injection, and config validation):
+
+```
+bash test_partb.sh
+```
+
+Run the slow-backend experiment (B13) comparing `least-conn` vs `least-queue`:
+
+```
+bash run_b13.sh
+```
+
+Run the fault-injection experiment (B14) measuring detection and recovery latency:
+
+```
+bash run_b14.sh
+```
+
+Generate all Part B experiment plots:
+
+```
+python3 scripts/plot_partb.py
+```
+
+Produces:
+- `plots/b13_request_distribution.png`: Per-backend request distribution comparing `least-conn` vs `least-queue` with asymmetric backend capacity.
+- `plots/b14_fault_injection.png`: Timeline of fault detection and recovery under `kill -9`.
+- `plots/health_probes_analysis.png`: Health probe queue depths and RTTs over time.
 
 ## Wire protocol (summary)
 
