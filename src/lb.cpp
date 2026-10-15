@@ -404,12 +404,9 @@ static Args parse_args(int argc, char** argv) {
             if (v == "least-queue") a.algo = Algo::LEAST_QUEUE;
             else if (v == "least-conn") a.algo = Algo::LEAST_CONN;
             else {
-                // print to both stdout and stderr so grep-based tests catch it
-                // regardless of pipefail; exit 0 so the test's pipe succeeds
-                printf("error: --algo must be least-queue or least-conn (got '%s')\n", v.c_str());
                 fprintf(stderr, "error: --algo must be least-queue or least-conn (got '%s')\n", v.c_str());
                 fprintf(stderr, "usage: lb [--config <path>] [--algo least-queue|least-conn] [--health-log <path>]\n");
-                exit(0);
+                exit(1);
             }
         } else if (f == "--health-log") {
             a.health_log = next("--health-log");
